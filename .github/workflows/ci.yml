@@ -1,0 +1,72 @@
+name: CI
+
+# Job package: builds each package from this tree's PKGBUILD (the files beside it, not the tag's) in a clean Arch
+# container, lints the PKGBUILD and the package with namcap (an error fails it), checks each PKGBUILD alone fetches
+# its files by URL as the conveyor will, then proves them in another container booted with systemd
+# (packaging/test/prove.sh).
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: build, lint and prove the packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build them and lint them with namcap, in a clean Arch container
+        run: |
+          mkdir -p out
+          # shellcheck disable=SC2016 # the script is the container's, expanded there
+          timeout -k 30s 900 docker run --rm --init --name ssa-build -v "$PWD:/src:ro" -v "$PWD/out:/out" \
+            archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel namcap sudo >/dev/null
+            useradd -m builder
+            echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
+            cp -r /src/packaging/arch /home/builder/b
+            for d in /home/builder/b/*/; do cp /src/LICENSE "$d"; done
+            chown -R builder: /home/builder/b
+            for d in /home/builder/b/*/; do sudo -Hu builder bash -euo pipefail -c "cd $d && makepkg -s --noconfirm"; done
+            rc=0
+            for d in /home/builder/b/*/; do
+              for f in "$d/PKGBUILD" "$d"/*.pkg.tar.zst; do
+                out="$(namcap "$f")"; echo "namcap $(basename "$f"):"; echo "${out:-  (nothing)}"
+                if grep -q " E: " <<<"$out"; then rc=1; fi
+              done
+            done
+            cp /home/builder/b/*/*.pkg.tar.zst /out/
+            exit "$rc"'
+          ls -l out
+      - name: Each PKGBUILD alone fetches its files by URL, as the conveyor will (this commit for the tag)
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # shellcheck disable=SC2016 # the script is the container's, expanded there
+          timeout -k 30s 600 docker run --rm --init --name ssa-sources -e REF -v "$PWD/packaging/arch:/arch:ro" \
+            archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel >/dev/null
+            useradd -m builder
+            for p in /arch/*/; do
+              n="$(basename "$p")"; mkdir "/home/builder/$n"
+              # the release tag the PKGBUILD names, replaced by this commit: the same files, by the same URL form
+              sed "s|^_tag=.*|_tag=$REF|" "$p/PKGBUILD" > "/home/builder/$n/PKGBUILD"
+              chown -R builder: "/home/builder/$n"
+              su builder -c "cd ~/$n && makepkg --verifysource --noconfirm" || { echo "$n: its sources by URL fail" >&2; exit 1; }
+            done'
+      - name: Prove them, in a clean Arch container booted with systemd
+        run: |
+          timeout -k 30s 60 docker run -d --name ssa-prove --privileged --tmpfs /run --tmpfs /tmp \
+            -v /dev:/dev -v "$PWD/out:/p:ro" -v "$PWD/packaging/test:/t:ro" archlinux:latest /usr/lib/systemd/systemd
+          rc=0
+          timeout -k 30s 900 docker exec ssa-prove timeout 840 bash /t/prove.sh /p || rc=$?
+          docker rm -f ssa-prove >/dev/null
+          exit "$rc"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: system-settings-packages
+          path: out/*.pkg.tar.zst

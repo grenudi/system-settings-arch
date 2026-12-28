@@ -1,0 +1,24 @@
+# btrfs-dynamic-reclaim for [grenudi]: btrfs's dynamic reclaim of data block groups, on for every btrfs mounted at
+# boot, by one tmpfiles.d line (/usr/lib/tmpfiles.d/btrfs-dynamic-reclaim.conf). The kernel then gives partly used
+# data chunks back as unallocated room when that room runs low (under about ten chunks), so metadata can still grow -
+# the job a scheduled `btrfs balance -dusage` (btrfsmaintenance) does, done by the kernel when it is needed. Data
+# only; periodic_reclaim stays off. pacman's tmpfiles hook applies it on install; after `pacman -R` the setting stays
+# on until the next boot. An admin's /etc/tmpfiles.d/btrfs-dynamic-reclaim.conf masks it (README).
+pkgname=btrfs-dynamic-reclaim
+pkgver=1
+pkgrel=1
+pkgdesc='btrfs dynamic reclaim of data block groups, on for every btrfs mounted at boot (Linux 6.11 or newer)'
+arch=('any')
+url='https://github.com/grenudi/system-settings-arch'
+license=('0BSD')
+depends=('systemd')
+_tag="${pkgname}-v${pkgver}-${pkgrel}"
+source=("btrfs-dynamic-reclaim.conf::https://raw.githubusercontent.com/grenudi/system-settings-arch/${_tag}/packaging/arch/${pkgname}/btrfs-dynamic-reclaim.conf"
+        "LICENSE::https://raw.githubusercontent.com/grenudi/system-settings-arch/${_tag}/LICENSE")
+sha256sums=('13a1c6e1e3930398a1e722dd51257038126a76af14648272300ecacc741bfebe'
+            '9ea51a7a2af69d3ddd393adb30a2b2a17869a37274df704d918e5c66b306cfbf')
+
+package() {
+  install -Dm644 btrfs-dynamic-reclaim.conf "${pkgdir}/usr/lib/tmpfiles.d/btrfs-dynamic-reclaim.conf"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
